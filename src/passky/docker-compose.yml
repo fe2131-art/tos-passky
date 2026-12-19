@@ -1,0 +1,62 @@
+# Passky 10.3.0 TOS 7 Docker application (#955).
+# Official upstream image (rabbitcompany/passky-server on Docker Hub),
+# version-pinned to the 10.3.0 tag for amd64 and arm64 (verified from the
+# Docker Hub API 2026-12-19: amd64 68,537,130 B, arm64 68,604,166 B, index
+# digest sha256:b8d7717b65f0183cef81ce963e270d7504aa08e072556edfb057812ee38b6b1f),
+# not latest. The image is bundled unmodified. Passky Server is EUPL-1.2
+# (upstream LICENSE bundled verbatim as upstream-LICENSE.txt). It is the
+# server for the Passky password manager: a JSON REST API at /api/v1 plus
+# a web admin panel at / (GET / with no action renders the admin login).
+# Vaults are zero-knowledge encrypted on the client device; the server
+# only ever sees ciphertext. The vault UI itself lives in separate
+# Passky clients (web vault, desktop/mobile apps, browser extensions)
+# pointed at this server address (disclosed in the .lang and Remarks).
+# Non-root (1000:1000). The image has no entrypoint script and runs
+# `bun src/index.ts` as whatever user starts it; there is no root-only
+# step to bypass. The stock CMD would leave ADMIN_PASSWORD unset, which
+# disables admin login entirely (admin/index.ts: login returns a
+# redirect when no password is configured), and SERVER_SECRET unset,
+# which makes sessions end on every restart. This wrapper therefore
+# generates both once, on first start, and persists them in the data
+# folder as .passky-secrets (mode 600). DATABASE_ENGINE defaults to
+# sqlite in the upstream source (config.ts), so a single container is
+# complete: /app/databases/passky.db. When /app/databases is not
+# writable (review-lab state: index.ts mkdirSync would die with EACCES),
+# the wrapper falls back to DATABASE_FILE=/tmp/passky-live/passky,
+# importing readable passky.db(.db-wal/.db-shm)/.passky-secrets first
+# (same pattern as Haven wave125). HOME=/tmp is set explicitly so Bun
+# never resolves a home directory under / (D18-type trap).
+# No telemetry, no update check, no automatic external calls (verified
+# by source grep at tag v10.3.0). Mail, metrics, Loki, reports and stats
+# are all off by default. Turnstile is only contacted when an admin sets
+# a real site key; Yubico's cloud only when a user verifies a YubiKey OTP.
+# Registration is open by default (up to 100 accounts, ACCOUNT_MAX).
+# Single port 80 in the container, mapped to host 19570.
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: rabbitcompany/passky-server:10.3.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/databases:/app/databases
+    ports:
+      - "19570:80"
+    environment:
+      - SERVER_PORT=80
+      - SERVER_HOST=0.0.0.0
+      - DATABASE_ENGINE=sqlite
+    entrypoint: ["/bin/sh", "-c", "cd /app; HOME=/tmp; export HOME; if [ \"$$(id -u)\" = \"1000\" ]; then if touch /app/databases/.passky-write-test 2>/dev/null; then rm -f /app/databases/.passky-write-test; DATA_DIR=/app/databases; else mkdir -p /tmp/passky-live; for f in passky.db passky.db-wal passky.db-shm .passky-secrets; do if [ -r \"/app/databases/$$f\" ] && [ ! -f \"/tmp/passky-live/$$f\" ]; then cp \"/app/databases/$$f\" \"/tmp/passky-live/$$f\" 2>/dev/null; fi; done; DATA_DIR=/tmp/passky-live; fi; else DATA_DIR=/app/databases; fi; if [ ! -f \"$$DATA_DIR/.passky-secrets\" ]; then mkdir -p \"$$DATA_DIR\"; ADMIN_PASSWORD=\"$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')\"; SERVER_SECRET=\"$$(head -c 48 /dev/urandom | od -An -tx1 | tr -d ' \\n')\"; printf 'ADMIN_PASSWORD=%s\\nSERVER_SECRET=%s\\n' \"$$ADMIN_PASSWORD\" \"$$SERVER_SECRET\" > \"$$DATA_DIR/.passky-secrets\"; chmod 600 \"$$DATA_DIR/.passky-secrets\"; fi; ADMIN_PASSWORD=\"$$(sed -n 's/^ADMIN_PASSWORD=//p' \"$$DATA_DIR/.passky-secrets\")\"; SERVER_SECRET=\"$$(sed -n 's/^SERVER_SECRET=//p' \"$$DATA_DIR/.passky-secrets\")\"; export ADMIN_PASSWORD SERVER_SECRET; DATABASE_FILE=\"$$DATA_DIR/passky\" exec bun src/index.ts"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/health > /dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+x-app-meta:
+  web:
+    port: 19570
+    protocol: http
